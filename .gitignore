@@ -1,0 +1,14 @@
+.state/
+config.env
+tests/out/
+__pycache__/
+.pytest_cache/
+.DS_Store
+*.deb
+*.zip
+*.tar
+results/
+*.dst
+exFluka
+*.o
+.infraforge/

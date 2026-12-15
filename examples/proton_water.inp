@@ -1,0 +1,30 @@
+TITLE
+Sample input: 150 MeV proton pencil beam in a water cylinder
+DEFAULTS                                                              PRECISIO
+BEAM           -0.15                                                  PROTON
+BEAMPOS          0.0       0.0      -0.1
+GEOBEGIN                                                              COMBNAME
+    0    0
+* Black body
+SPH blkbody    0.0 0.0 0.0 1000.0
+* Void sphere
+SPH void       0.0 0.0 0.0 500.0
+* Water cylinder along z
+RCC target     0.0 0.0 0.0 0.0 0.0 20.0 10.0
+END
+BLKBODY      5 +blkbody -void
+VOID         5 +void -target
+TARGET       5 +target
+END
+GEOEND
+* ..+....1....+....2....+....3....+....4....+....5....+....6....+....7..
+ASSIGNMA    BLCKHOLE   BLKBODY
+ASSIGNMA      VACUUM      VOID
+ASSIGNMA       WATER    TARGET
+* Energy deposition on a 50 x 50 x 100 Cartesian mesh, unformatted unit 21
+USRBIN           10.    ENERGY      -21.        5.        5.       20.
+USRBIN           -5.       -5.        0.       50.       50.      100. &
+* RANDOMIZ is replaced per array child by the container (seed = child index + 1)
+RANDOMIZ         1.0
+START          2000.
+STOP

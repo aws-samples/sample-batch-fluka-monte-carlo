@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Offline stand-in for the AWS CLI, used only by tests/run_tests.sh.
+# s3:// paths map to the directory $AWS_STUB_S3; every call is appended to $AWS_STUB_LOG.
+set -u
+printf '%s\n' "$*" >> "${AWS_STUB_LOG:?}"
+
+map() { case "$1" in s3://*) printf '%s/%s' "${AWS_STUB_S3:?}" "${1#s3://}" ;; *) printf '%s' "$1" ;; esac; }
+
+excluded() { # excluded RELATIVE_PATH PATTERNS...
+    local rel="$1" p; shift
+    for p in "$@"; do
+        # shellcheck disable=SC2254
+        case "$rel" in $p) return 0 ;; esac
+    done
+    return 1
+}
+
+cmd="${1:-} ${2:-}"
+case "$cmd" in
+    "sts get-caller-identity") echo "1234""56789012" ;;
+    "s3 cp"|"s3 sync")
+        shift 2
+        args=(); excludes=(); dry=false
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --recursive) ;;
+                --dryrun) dry=true ;;
+                --exclude) excludes+=("$2"); shift ;;
+                --no-progress|--only-show-errors) ;;
+                *) args+=("$1") ;;
+            esac
+            shift
+        done
+        src="$(map "${args[0]}")"; dst="$(map "${args[1]}")"
+        if [ "$dry" = true ]; then echo "(dryrun) ${args[0]} -> ${args[1]}"; exit 0; fi
+        if [ -d "$src" ]; then
+            mkdir -p "$dst"
+            (cd "$src" && find . -type f | sed 's|^\./||') | while read -r rel; do
+                if excluded "$rel" "${excludes[@]+"${excludes[@]}"}"; then continue; fi
+                mkdir -p "$dst/$(dirname "$rel")"; cp "$src/$rel" "$dst/$rel"
+            done
+        elif [ -f "$src" ]; then
+            case "${args[1]}" in */) mkdir -p "$dst"; cp "$src" "$dst/$(basename "$src")" ;; *) mkdir -p "$(dirname "$dst")"; cp "$src" "$dst" ;; esac
+        else
+            echo "stub: no such source ${args[0]}" >&2; exit 1
+        fi
+        ;;
+    "s3 ls")
+        d="$(map "$3")"
+        [ -d "$d" ] || exit 1
+        (cd "$d" && find . -type f | sed 's|^\./||' | sed 's|^|2026-01-01 00:00:00 1 |')
+        ;;
+    "s3 rm") d="$(map "$3")"; rm -rf "$d" ;;
+    "batch submit-job") echo "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" ;;
+    "batch list-jobs") printf '%s' "${AWS_STUB_LIST_JOBS:-}" ;;
+    "batch describe-jobs") printf 'water1-simulate\tRUNNING\t10\n' ;;
+    "batch terminate-job") ;;
+    *) echo "stub: unsupported call: $*" >&2; exit 2 ;;
+esac

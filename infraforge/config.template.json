@@ -1,0 +1,124 @@
+{
+    "global": {
+        "stackName": "__STACK_NAME__",
+        "dualStack": true,
+        "description": "FLUKA Monte Carlo simulation on AWS Batch (sample)"
+    },
+    "enabledForges": [
+        "fluka"
+    ],
+    "forges": {
+        "vpc": {
+            "defaults": {
+                "id": "vpc",
+                "type": "VPC",
+                "cidrBlock": "10.0.0.0/16",
+                "natGatewayPerAZ": false
+            }
+        },
+        "ec2": {
+            "defaults": {
+                "type": "EC2",
+                "security": "private",
+                "subnet": "private",
+                "azIndex": 2,
+                "debug": false,
+                "instanceType": "c7g.xlarge",
+                "instanceCount": 1,
+                "keyName": "",
+                "detailedMonitoring": false,
+                "ebsVolumeType": "gp3",
+                "ebsSize": "30",
+                "ebsThroughput": "125",
+                "ebsIops": "3000",
+                "ebsOptimized": false,
+                "enclaveEnabled": false,
+                "networkCardCount": 1,
+                "eniCount": 1,
+                "purchaseOption": "od",
+                "spotMaxPrice": "",
+                "capacityBlockId": "",
+                "enableEfa": false,
+                "enaSrdEnabled": false,
+                "nestedVirtualization": false,
+                "osArch": "aarch64",
+                "osName": "amazon",
+                "osType": "linux",
+                "osVersion": "2023",
+                "policies": "AmazonSSMManagedInstanceCore",
+                "s3Location": "__S3_LOCATION__",
+                "allowedPorts": "",
+                "allowedPortsIpv6": "",
+                "requireImdsv2": true,
+                "userDataScriptPath": "",
+                "userDataToken": "sysinfo"
+            },
+            "instances": [
+                {
+                    "id": "nicedcv",
+                    "security": "private",
+                    "subnet": "private",
+                    "instanceType": "c6i.2xlarge",
+                    "instanceCount": 1,
+                    "ebsSize": "200",
+                    "osName": "ubuntu",
+                    "osVersion": "24.04",
+                    "osArch": "x86_64",
+                    "allowedPorts": "",
+                    "allowedPortsIpv6": "",
+                    "policies": "AmazonSSMManagedInstanceCore",
+                    "userDataToken": "nicedcv"
+                }
+            ]
+        },
+        "batch": {
+            "defaults": {
+                "type": "BATCH",
+                "security": "private",
+                "subnet": "private",
+                "maxvCpus": "1000",
+                "minvCpus": "0",
+                "azIndex": "0",
+                "instanceTypes": "m5.large,c5.xlarge",
+                "allocationStrategy": "BEST_FIT_PROGRESSIVE",
+                "spotBidPercentage": "50",
+                "queuePriorities": "10",
+                "vcpus": "2",
+                "memory": "2048",
+                "containerImage": "amazonlinux:latest",
+                "retryAttempts": 2,
+                "instanceRolePolicies": "service-role/AmazonEC2ContainerServiceforEC2Role,AmazonS3FullAccess,AmazonSSMManagedInstanceCore,CloudWatchAgentServerPolicy",
+                "jobRolePolicies": ",",
+                "useOptimalInstanceTypes": false,
+                "updateToLatestImageVersion": false,
+                "userDataScriptPath": "",
+                "userDataToken": "nas",
+                "dependsOn": "",
+                "s3Location": "__S3_LOCATION__"
+            },
+            "instances": [
+                {
+                    "id": "fluka",
+                    "dependsOn": "",
+                    "ceNames": "cpu-pool,gpu-pool",
+                    "instanceTypes": "__INSTANCE_TYPES__",
+                    "maxvCpus": "__MAX_VCPUS__",
+                    "allocationStrategy": "SPOT_PRICE_CAPACITY_OPTIMIZED",
+                    "spotBidPercentage": "60",
+                    "imageTypes": "ecs_al2023,ecs_al2023_nvidia",
+                    "placementGroupStrategy": "spread,cluster",
+                    "queueNames": "cpu-queue,gpu-queue",
+                    "queueCeRefs": "cpu-pool,gpu-pool",
+                    "queuePriorities": "10,5",
+                    "jobDefNames": "simulate",
+                    "instanceRolePolicies": "service-role/AmazonEC2ContainerServiceforEC2Role,AmazonSSMManagedInstanceCore,CloudWatchAgentServerPolicy",
+                    "jobRolePolicies": ",",
+                    "containerImage": "__CONTAINER_IMAGE__",
+                    "vcpus": "1",
+                    "memory": "1536",
+                    "timeoutMinutes": "360"
+                }
+            ]
+        }
+    }
+}

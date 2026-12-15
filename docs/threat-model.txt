@@ -1,0 +1,257 @@
+THREAT MODEL - sample-batch-fluka-monte-carlo
+=============================================
+
+Sample code, for non-production use and for learning. This page is for the security reviewer.
+
+1. WHAT IT IS
+  Shell scripts, one container image definition, an InfraForge configuration template (plus a
+  small Python script that fills it in) that
+  run the FLUKA particle-transport Monte Carlo code as AWS Batch array jobs. One array child runs
+  one random seed. Inputs and results live in one S3 bucket. InfraForge
+  (https://github.com/awslabs/InfraForge) is an AWS open-source tool that generates and deploys
+  the CDK stack from the JSON configuration. Optional: an Amazon DCV workstation without
+  inbound ports.
+
+2. ASSETS
+  - Simulation inputs and results in S3 (may be research or patient-related data in the
+    user's own use; this sample contains none).
+  - The FLUKA software (licensed by CERN and INFN; not in this repository; it is baked into
+    a container image that must stay in a private registry).
+  - The AWS account credentials of the person who runs the scripts.
+
+3. WHO RUNS WHAT, WITH WHICH PRIVILEGES
+  - Operator (laptop or workstation, AWS CLI credentials). scripts/deploy.sh needs rights to
+    run cdk bootstrap and cdk deploy (CloudFormation with IAM roles, VPC, Batch, ECR, S3, EC2,
+    SSM, CloudWatch Logs; in practice an administrator-level role in a test account), to create
+    the bucket and ECR repository, and to put an inline policy on two roles it finds through the
+    stack. It creates the account-wide EC2 Spot service-linked role if it is missing (one time,
+    harmless, but account-wide). The other scripts need Batch submit, list and terminate, S3
+    access to the stack bucket, and ECR push for build_and_push.sh.
+  - deploy.sh downloads the InfraForge installer (ifmanager.sh) from the public InfraForge
+    distribution bucket over HTTPS and runs it, which installs a binary and scripts into
+    .infraforge/. The installer fetches the latest release; nothing is pinned or signature
+    checked by this sample. If your policy requires it, build InfraForge from source at a
+    commit you have reviewed and set INFRAFORGE_DIR to the directory with the binary (README,
+    "Which InfraForge to use"); then no installer is downloaded. The Go toolchain fetches the
+    module dependencies for that build and checks them against go.sum and the Go checksum
+    database; the sample does not add its own check. INFRAFORGE_DIR is validated as an
+    absolute path of plain characters, and the directory must already contain an executable
+    infraforge.
+  - workstation/init_workstation.sh downloads the AWS CLI v2 (when missing) and Mountpoint for
+    Amazon S3 in pinned versions from AWS-owned hosts and installs them as root only after a GPG
+    signature check against the key fingerprints in the AWS documentation. It installs the FLUKA
+    packages the operator uploaded to the bucket as root; the operator can pass checksums
+    (PACKAGE_SHA256SUMS) and the script then refuses to install anything that does not match.
+  - Boot-time code that is NOT under this sample's control: InfraForge's launcher (userdata.sh) runs
+    at first boot on the Batch nodes and on the workstation. It downloads the module named in
+    userDataToken from https://aws-hpc-builder.s3.amazonaws.com/project/apps/aws-auto-launch/userdata/
+    with "curl -JLOk" (TLS certificate verification off), the objects are not versioned, and no
+    checksum is compared. This sample uses the modules nas (Batch nodes) and nicedcv (workstation).
+    Objects reviewed on 2026-12-15: nas_template.sh sha256 a3c8df16b767c558a9468fb4974a6ee1ca81d6149e804022653d96c71ab65058,
+    nicedcv_template.sh sha256 55efe9e9474c3c59e86d2d79a31588fe5903b64ef0f742d62ea46ac44359b320.
+    The sample cannot switch the Batch download off (see section 9, M-3). The InfraForge maintainers
+    own these objects and the launcher; the requests made to them are listed in section 9.
+  - InfraForge attaches AWS managed policies only. The batch instance role gets the ECS container
+    instance policy, SSM core and the CloudWatch agent policy. The job role gets no managed
+    policy (the template passes an empty list, which InfraForge accepts and which still creates
+    the role) and only the inline policy from deploy.sh. Container logs are written by the ECS
+    agent with the instance role and by the execution role, so the job role needs no logs access.
+  - AWS Batch compute nodes: EC2 instances in private subnets, no inbound rules.
+  - Container job role: no managed policy. Inline policy: s3:ListBucket (prefix fluka/*),
+    s3:GetObject on fluka/jobs/*, s3:PutObject on fluka/results/*, fluka/jobs/*/exFluka and
+    fluka/jobs/*/*.o. It cannot write fluka/packages/ or fluka/tools/ and cannot read them.
+    Container logs reach CloudWatch Logs through the ECS agent (instance role) and the execution
+    role, so the job role has no logs permission (checked, see section 9, M-2).
+  - Optional workstation: its role may submit to this stack's queue and job definition only,
+    read job status, stop jobs of the account's Batch queues (the Resource pattern for
+    TerminateJob and CancelJob is job/*, which Batch does not allow to narrow by queue), read the
+    logs of the log group /aws/batch/job only, read fluka/packages/, fluka/tools/ and fluka/results/,
+    and upload to fluka/jobs/. Its only managed policy is AmazonSSMManagedInstanceCore (the template
+    no longer attaches CloudWatchLogsReadOnlyAccess, which could read every log group of the account).
+
+4. INPUTS AND HOW THEY ARE CHECKED
+  - config.env: read by a parser, never sourced. Unknown keys, lines without "=", and values
+    with characters outside [A-Za-z0-9_.,:/@-] are rejected. Environment variables win.
+  - Command line options of the scripts: job name, bucket, queue, numbers and file names are
+    validated against fixed patterns before they reach a path, an S3 URI, a JSON string or a
+    command. The JSON for --container-overrides is built only from validated values.
+  - Container environment (JOB_NAME, CYCLES, INPUT_FILENAME, S3 prefixes, array index):
+    validated again at the start of run_fluka.sh, because job definitions can be edited.
+  - FLUKA input and Fortran user routines are code by nature. A user who can write to
+    s3://<bucket>/fluka/jobs/ can make the container compile and run arbitrary Fortran. This
+    is the purpose of the sample. Keep write access to that prefix limited to people who may
+    run code on the compute nodes. The container has no credentials beyond the job role above.
+    That role cannot write the prefixes the workstation installs and runs code from, so job code
+    does not lead to code execution on the workstation. Jobs that share the job role can still
+    overwrite each other's inputs, results and build products; that is accepted for a sample.
+
+5. WHAT IT WRITES OR CHANGES
+  - deploy.sh creates: a private S3 bucket when --create-bucket is used (SSE-S3, public access
+    blocked, a policy that refuses requests without TLS, tagged), a private ECR repository (scan on push, tagged), the CDKToolkit stack if the
+    Region has none, and one InfraForge stack named by STACK_NAME: VPC with public, private and
+    isolated subnets, one NAT gateway, security groups with no inbound rules, IAM roles, a launch
+    template per compute environment, Spot compute environment(s) and queue(s), one job
+    definition, optional EC2 hosts and a key pair (never used; the hosts use Session Manager).
+    CloudFormation stores the private key of that key pair in Systems Manager Parameter Store
+    (/ec2/keypair/<key-pair-id>); whoever may read it holds an SSH key for the hosts, which have
+    no inbound port. Residual risk accepted; do not grant ssm:GetParameter on /ec2/keypair/*
+    widely (README, "Notes from testing").
+  - Writes .state/stack.env (mode 600, names and ARNs of the stack resources, no secrets).
+  - Uploads and downloads objects below fluka/ in the stack bucket.
+  - cancel_job.sh terminates Batch jobs only with --yes. cleanup.sh deletes the stack named in
+    .state/stack.env (never aws-infra-forge), the ECR repository, and the bucket only if
+    deploy.sh created it, only with --yes (or a typed confirmation), and refuses while jobs are
+    active. It never deletes CDKToolkit. The log group /aws/batch/job is created by Batch itself
+    and is left in place because other Batch jobs of the Region may use it. --dry-run exists on
+    deploy.sh, cleanup.sh, submit_job.sh (-N) and download_results.sh.
+  - deploy.sh refuses to reuse a stack name that exists and was not created by this checkout,
+    and refuses aws-infra-forge, InfraForge's default name, so an existing deployment is not
+    updated by mistake. InfraForge 4fbaa7c could fail to update a stack in place when an instance
+    setting changed (the key pair resource was recreated under the same name); this was fixed in
+    71caefe, and make_config.py sets a fixed key pair name so older copies work too.
+
+6. WHAT COULD GO WRONG
+  - Cost: NAT gateway and compute run while the stack exists and jobs run. Compute scales
+    from 0 to MAX_VCPUS (default 256 per environment). Lower MAX_VCPUS to cap spend. Run
+    scripts/cleanup.sh when done.
+  - Spot interruption: children are retried (RetryAttempts, default 2). A child that is
+    interrupted re-runs from the start; results of earlier cycles of that child are lost.
+  - FLUKA licence: pushing the image to a public registry, or sharing the .deb files, would
+    breach the licence. The stack's repository is private; scripts never change that.
+  - S3 results are encrypted with SSE-S3 only: no customer-managed key, no versioning, no access
+    logging, no object lock. The ECR repository and the Batch log group (created by Batch itself)
+    do not use customer-managed keys either. Add a KMS key, versioning, logging and a lifecycle
+    rule if your data or your organisation requires them. The bucket created by deploy.sh
+    refuses requests that do not use TLS.
+  - The compute subnets need outbound HTTPS. Accounts with VPC Block Public Access in
+    "block-ingress" mode still work because the nodes are private and use the NAT gateway.
+    Public subnets with public IPs do not work in such accounts (see README).
+  - Desktop login: InfraForge's nicedcv module sets a fixed, publicly known password for the ubuntu
+    user (the Amazon DCV login, port 8443) at first boot. The host has no inbound rule, so only a
+    principal that may start a Session Manager port-forwarding session can reach the port.
+    init_workstation.sh replaces the password (or locks it when it runs without a terminal). Until
+    an operator has run the script the public password is in force; do not expose port 8443.
+  - Boot modules (see section 3): if the objects change or the download is intercepted, every new
+    node runs the changed code as root. Mitigations in this sample: the nodes are in private
+    subnets with no inbound rule, the job role is narrow, and the modules and their checksums are
+    recorded here. Not mitigated: the missing integrity check and "-k" are in InfraForge.
+  - Regions: tested in one global Region only. The inline policies use the partition computed from
+    the Region (aws, aws-cn, aws-us-gov). The China Regions were not tested; the sample uses global
+    endpoints (README, "Regions").
+  - One NAT gateway is one Availability Zone's resource; if that zone fails, new nodes in the
+    other zone cannot reach ECR or S3 interfaces. The S3 gateway endpoint is not affected.
+
+7. OUT OF SCOPE
+  - Multi-account setups, VPC endpoints for ECR/Logs instead of NAT, KMS customer keys,
+    private image scanning policies, monitoring dashboards, hardening of the DCV desktop beyond
+    the password, and tuning for a particular workload. Image content scanning of FLUKA itself
+    (the Trivy result in the review covers the image built from this Dockerfile, FLUKA included
+    as a package, and cannot see inside FLUKA's own files).
+  - The InfraForge launcher and modules are in the deployment path, so they are described above,
+    but their code belongs to InfraForge and is not changed by this sample.
+
+8. STATIC ANALYSIS NOTES
+  Run on the exported tree (git archive) of commit 3394f94 on 2026-12-15 (later commits change
+  documentation, tests, the policy documents and a message; the Slingshot scan below covers the final commit):
+  - shellcheck 0.11 on every shell script and tests/stubs/aws: 0 findings at warning level and
+    above; 6 SC2016 notes (info: single quotes on purpose, the text is a JSON or sed pattern).
+    bash -n: clean.
+  - git-secrets on the tree and on the whole history: clean.
+  - Semgrep (p/default, p/python, dangerous-subprocess-use-audit; 25 files): 0 findings. Semgrep
+    parses bash only partly (one PartialParsing note on scripts/lib.sh), so this says little about
+    the shell scripts; the review of the scripts is by reading (sections 4 and 5).
+  - Bandit on infraforge/make_config.py (the only Python file): no findings.
+  - Checkov on the whole tree: one finding, CKV_DOCKER_2 (the Dockerfile has no HEALTHCHECK),
+    explained below. There is no CloudFormation or Terraform file in the repository.
+  - Trivy on the image built from container/Dockerfile: see the notes at the end of section 9.
+  - The repository check (sample-preflight) reports the default VPC CIDR 10.0.0.0/16 in
+    infraforge/config.template.json as a "private-range IP". It is the
+    address range of the new VPC it creates, a default, not the address of a real network.
+  - Dockerfile "no HEALTHCHECK" style findings: the container is a batch job that exits when
+    finished; a health check has no meaning there.
+  - Dockerfile download of the AWS CLI: fetched over HTTPS from awscli.amazonaws.com at a
+    pinned version. The zip signature is not verified in the Dockerfile; verify it (the AWS CLI
+    documents a GPG check) before using the pattern in production. The workstation script does
+    verify it.
+  - Dockerfile base image uses a tag, not a digest: pin a digest in your own builds.
+
+9. SECURITY REVIEW OF 2026-12-13: FINDINGS, WHAT WAS DONE, WHAT IS ACCEPTED
+  Reviewed commit 7da03e3. Each item: the decision, and where it is.
+  H-1 Fixed password of the DCV login (InfraForge module nicedcv). Fixed in the sample:
+      init_workstation.sh replaces the password or locks it (commit 51f0312). Checked on a fresh
+      workstation: before the script "passwd -S ubuntu" showed P (password set), after it L
+      (locked). Residual risk accepted: between the first boot and the moment an operator runs the
+      script the public password is in force; the host has no inbound rule. The module itself
+      belongs to InfraForge (request 1 below).
+  H-2 OpenClaw host with unpinned code from a personal repository. Removed: the option, its
+      configuration, assistant/configure_bedrock.sh and docs/ai-assistant-prompt.md are gone
+      (commit 686ac6b). This also closes L-1 and the Bedrock part of M-5.
+  M-1 Shared fluka/* prefix. Fixed (commit 9273dbf): the job role reads fluka/jobs/, writes
+      fluka/results/ and the build products of child 0 only; the workstation reads packages, tools
+      and results and uploads job inputs only. Checked with real jobs and the real host role
+      (README, "What was tested"). init_workstation.sh accepts checksums for the FLUKA packages
+      (PACKAGE_SHA256SUMS). Accepted: jobs that share the job role can change each other's inputs,
+      results and build products.
+  M-2 CloudWatchLogsFullAccess on the job role. Fixed (commit 4908baf): the template passes
+      an empty list and the role has no managed policy. Checked: container logs still arrive in
+      /aws/batch/job. README and this document no longer call it an InfraForge default.
+  M-3 Boot-time downloads. Done in the sample: the AWS CLI and Mountpoint are pinned and
+      signature-checked in init_workstation.sh (51f0312); the modules used and their SHA256 values
+      are recorded in section 3 and in the README. NOT possible in the sample: removing the
+      Batch module. InfraForge 7a80810 reads an empty userDataToken on the instance as "use the
+      default (nas)"; an empty default removes the launch template of the compute environment, and
+      with it the IMDSv2 requirement, which is worse. "curl -k" and the missing checksum are in
+      InfraForge's launcher (request 2). Ownership and write protection of the aws-hpc-builder
+      bucket: asked of the InfraForge maintainers (request 3). README, "Which InfraForge to use",
+      says that both routes download modules at boot.
+  M-4 Threat model and README gaps. This document and the README were rewritten: both roles are
+      described as they are (managed policies included), and H-1, H-2, M-1 and M-3 are listed. The
+      automatic review of commit d6a84fc then found that the workstation also had
+      CloudWatchLogsReadOnlyAccess (every log group of the account): replaced by a statement for the
+      log group /aws/batch/job only.
+  M-5 China Regions. Fixed in the code: every ARN uses the partition computed from the Region;
+      no Bedrock any more. Not tested in a China Region; the README ("Regions") says so and names
+      the global endpoints. Still to do, by the owner of this sample: ask the Security STL about
+      publishing for the China Regions and record the answer in the ticket.
+  L-2 TerminateJob / CancelJob on job/*: kept and documented. Whether a resource tag condition
+      applies was not checked.
+  L-3 Fixed: interactive deployments use the CDK default (--require-approval broadening); only
+      --yes uses "never".
+  L-4 Documented in the README.
+  L-5 Documented as an accepted residual risk (section 5 and the README): the key pair is created
+      by InfraForge; no inbound port, Session Manager only.
+  L-6 Fixed: the standard disclaimer with a healthcare line is directly under the title.
+  I-1 No action. I-2 deploy.sh warns when a bucket you supply does not block public access.
+  I-3 The three local entries were removed from .gitignore.
+  I-4 Only main is published, as a new history: the tree of the reviewed commit is committed once
+      on top of the empty template history of aws-samples/sample-batch-fluka-monte-carlo
+      (release script, tree hash compared). The alternative-cloudformation branch is not published.
+  I-5 A field of the review ticket, not of the repository: no change here.
+
+  Requests to the InfraForge maintainers (this sample does not change InfraForge):
+   1. nicedcv module: do not set a fixed password. Lock the account's password, or set a random
+      one that only root can read, and print how to set a password through Session Manager.
+      Keep the old behaviour only behind an explicit parameter, because existing users log in with
+      it.
+   2. Launcher and modules: remove "-k" (add an explicit opt-out for environments that need it);
+      verify a SHA256 list before a module runs, with a warning first and a strict mode later;
+      publish modules under a versioned path so that an old InfraForge keeps its old module.
+   3. Confirm that the account that owns aws-hpc-builder is an AWS account and that write access
+      to the objects is limited.
+   4. Configuration: userDataScriptPath is the base URL of the modules (the launcher appends
+      /<module>_template.sh); a clearer name or an alias would avoid mistakes. A way to get a
+      launch template with IMDSv2 and no module would let this sample drop the nas download.
+   5. The openclaw-nonroot module (not used by this sample): pin claw-search to a commit in an AWS
+      organization, pin npm and image versions, remove the device auto-approval, and document the
+      third-party mirrors it uses in the China Regions.
+
+  Image scan (Trivy 0.77.0, 2026-12-15): the image was built from container/Dockerfile on an x86_64
+  instance with the FLUKA 4.5.2 package and scanned with "trivy image --scanners vuln,secret". It was not
+  pushed anywhere. Result: 0 secrets; 2640 OS-package findings (42 critical, 544 high, 1020
+  medium, 1034 low), none with a fixed version available. 2391 of them, including all 42 critical and
+  all 544 high, belong to one package, linux-libc-dev (Linux kernel headers). It is a dependency of
+  libc6-dev, which gfortran needs to compile user routines in the container, and a container runs on
+  the host kernel, so those kernel CVEs do not apply; the package stays. The remaining 249 findings
+  are 244 medium and 5 low (binutils, gnutls, gcc and similar), with no fix available at the time.
+  Not covered: the files of FLUKA itself. Rebuild the image regularly: it takes the current Ubuntu
+  package versions every time.

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# A stand-in for gpg, only for tests/run_tests.sh. GPG_STUB_FPR is the fingerprint of the key
+# that the "imported" file holds; GPG_STUB_VERIFY (ok or bad) decides whether a signature is valid.
+args=" $* "
+case "$args" in
+    *" --import "*) exit 0 ;;
+    *" --fingerprint "*) printf 'pub:::::::::\nfpr:::::::::%s:\n' "${GPG_STUB_FPR:-}"; exit 0 ;;
+    *" --verify "*)
+        if [ "${GPG_STUB_VERIFY:-bad}" = ok ]; then echo "[GNUPG:] VALIDSIG ${GPG_STUB_FPR:-} 2026-12-15"; exit 0; fi
+        echo "[GNUPG:] BADSIG"; exit 1 ;;
+esac
+exit 2
